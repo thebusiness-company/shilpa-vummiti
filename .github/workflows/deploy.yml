@@ -186,6 +186,25 @@ jobs:
             echo "Complete the one-time safe symlink transition before running automated deploys."
             exit 1
           fi
+          if [ -L "$CURRENT_LINK" ]; then
+            CURRENT_TARGET="$(readlink -f "$CURRENT_LINK")"
+            case "$CURRENT_TARGET" in
+              "$RELEASES_DIR"/*) ;;
+              *)
+                echo "ERROR: Current symlink points outside release directory: $CURRENT_TARGET"
+                exit 1
+                ;;
+            esac
+            test -d "$CURRENT_TARGET" && test -f "$CURRENT_TARGET/index.html" || {
+              echo "ERROR: Current symlink target is missing or invalid: $CURRENT_TARGET"
+              exit 1
+            }
+          fi
+          # Confirm passwordless sudo is available for root-owned parent symlink swaps.
+          sudo -n true || {
+            echo "ERROR: Passwordless sudo is required to update $CURRENT_LINK in its root-owned parent directory."
+            exit 1
+          }
           echo "EC2 frontend release layout verified."
           REMOTE
 
@@ -235,10 +254,30 @@ jobs:
           PREV_FILE="/tmp/shilpa-frontend-prev-${RELEASE_ID}"
           TMP_LINK="${CURRENT_LINK}.tmp-${RELEASE_ID}"
 
+          if ! [[ "$RELEASE_ID" =~ ^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{7,40}$ ]]; then
+            echo "ERROR: Invalid RELEASE_ID format: $RELEASE_ID"
+            exit 1
+          fi
+
           test -d "$RELEASES_DIR"
           test -w "$RELEASES_DIR"
           test -f "$ARCHIVE"
           test -f "$CHECKSUM"
+
+          # Verify TARGET stays directly inside RELEASES_DIR.
+          case "$TARGET" in
+            "$RELEASES_DIR"/*) ;;
+            *)
+              echo "ERROR: Target release path escapes release directory: $TARGET"
+              exit 1
+              ;;
+          esac
+
+          # Verify TMP_LINK and CURRENT_LINK share the same parent directory for atomic rename.
+          if [ "$(dirname "$TMP_LINK")" != "$(dirname "$CURRENT_LINK")" ]; then
+            echo "ERROR: Temporary symlink must be in the same directory as active symlink."
+            exit 1
+          fi
 
           # Verify uploaded archive checksum.
           cd /tmp
@@ -320,10 +359,24 @@ jobs:
           printf '%s' "$PREVIOUS" > "$PREV_FILE"
           chmod 600 "$PREV_FILE"
 
-          # Atomic symlink activation.
-          rm -f "$TMP_LINK"
-          ln -s "$TARGET" "$TMP_LINK"
-          mv -Tf "$TMP_LINK" "$CURRENT_LINK"
+          # Atomic symlink activation (sudo required because parent directory is root-owned 0755).
+          trap 'sudo -n rm -f -- "$TMP_LINK" 2>/dev/null || true' EXIT
+          sudo -n rm -f -- "$TMP_LINK"
+          sudo -n ln -s "$TARGET" "$TMP_LINK"
+          sudo -n mv -Tf "$TMP_LINK" "$CURRENT_LINK"
+          trap - EXIT
+
+          # Confirm active symlink is valid and points to the new release.
+          test -L "$CURRENT_LINK" || {
+            echo "ERROR: Active path is not a symlink after activation: $CURRENT_LINK"
+            exit 1
+          }
+          ACTIVE_AFTER="$(readlink -f "$CURRENT_LINK")"
+          TARGET_REAL="$(readlink -f "$TARGET")"
+          if [ "$ACTIVE_AFTER" != "$TARGET_REAL" ]; then
+            echo "ERROR: Active symlink points to $ACTIVE_AFTER instead of $TARGET_REAL"
+            exit 1
+          fi
 
           echo "Activated frontend release: $TARGET"
 
@@ -406,6 +459,17 @@ jobs:
 
           PREV_FILE="/tmp/shilpa-frontend-prev-${RELEASE_ID}"
           FAILED_TARGET="${RELEASES_DIR}/${RELEASE_ID}"
+          ACTIVATE_TMP_LINK="${CURRENT_LINK}.tmp-${RELEASE_ID}"
+
+          if ! [[ "$RELEASE_ID" =~ ^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{7,40}$ ]]; then
+            echo "ERROR: Invalid RELEASE_ID format: $RELEASE_ID"
+            exit 1
+          fi
+
+          # Remove any stale temporary activation symlink left behind if activation aborted mid-step.
+          if [ -L "$ACTIVATE_TMP_LINK" ]; then
+            sudo -n rm -f -- "$ACTIVATE_TMP_LINK"
+          fi
 
           if [ ! -f "$PREV_FILE" ]; then
             echo "No activation state found."
@@ -430,16 +494,43 @@ jobs:
                 ;;
             esac
 
-            test -d "$PREVIOUS"
+            PREVIOUS_REAL="$(readlink -f "$PREVIOUS")"
+            case "$PREVIOUS_REAL" in
+              "$RELEASES_DIR"/*) ;;
+              *)
+                echo "ERROR: Resolved previous release escapes release directory: $PREVIOUS_REAL"
+                exit 1
+                ;;
+            esac
+
+            test -d "$PREVIOUS_REAL" && test -f "$PREVIOUS_REAL/index.html" || {
+              echo "ERROR: Previous release target is missing or invalid: $PREVIOUS_REAL"
+              exit 1
+            }
 
             TMP_LINK="${CURRENT_LINK}.rollback-${RELEASE_ID}"
-            rm -f "$TMP_LINK"
-            ln -s "$PREVIOUS" "$TMP_LINK"
-            mv -Tf "$TMP_LINK" "$CURRENT_LINK"
+            if [ "$(dirname "$TMP_LINK")" != "$(dirname "$CURRENT_LINK")" ]; then
+              echo "ERROR: Temporary rollback symlink must be in the same directory as active symlink."
+              exit 1
+            fi
 
-            echo "Rolled back frontend to: $PREVIOUS"
+            # Atomic rollback swap (sudo required because parent directory is root-owned 0755).
+            trap 'sudo -n rm -f -- "$TMP_LINK" 2>/dev/null || true' EXIT
+            sudo -n rm -f -- "$TMP_LINK"
+            sudo -n ln -s "$PREVIOUS_REAL" "$TMP_LINK"
+            sudo -n mv -Tf "$TMP_LINK" "$CURRENT_LINK"
+            trap - EXIT
+
+            ACTIVE_AFTER="$(readlink -f "$CURRENT_LINK")"
+            if [ "$ACTIVE_AFTER" != "$PREVIOUS_REAL" ]; then
+              echo "ERROR: Rollback symlink verification failed (got $ACTIVE_AFTER, expected $PREVIOUS_REAL)"
+              exit 1
+            fi
+
+            echo "Rolled back frontend to: $PREVIOUS_REAL"
           else
-            rm -f "$CURRENT_LINK"
+            # No previous release existed; remove failed active symlink.
+            sudo -n rm -f -- "$CURRENT_LINK"
             echo "No previous release existed. Removed failed active link."
           fi
 
@@ -472,11 +563,18 @@ jobs:
           set -euo pipefail
 
           PREV_FILE="/tmp/shilpa-frontend-prev-${RELEASE_ID}"
+          test -L "$CURRENT_LINK" || {
+            echo "ERROR: Active path is not a symlink; skipping cleanup."
+            exit 1
+          }
           CURRENT="$(readlink -f "$CURRENT_LINK")"
           PREVIOUS=""
 
           if [ -f "$PREV_FILE" ]; then
-            PREVIOUS="$(cat "$PREV_FILE")"
+            PREVIOUS_RAW="$(cat "$PREV_FILE")"
+            if [ -n "$PREVIOUS_RAW" ]; then
+              PREVIOUS="$(readlink -f "$PREVIOUS_RAW" 2>/dev/null || true)"
+            fi
           fi
 
           KEEP_RELEASES="${KEEP_RELEASES:-5}"
@@ -496,15 +594,16 @@ jobs:
 
           COUNT=0
           for RELEASE in "${RELEASES[@]}"; do
-            if [ "$RELEASE" = "$CURRENT" ] || [ "$RELEASE" = "$PREVIOUS" ]; then
+            RELEASE_REAL="$(readlink -f "$RELEASE")"
+            if [ "$RELEASE_REAL" = "$CURRENT" ] || { [ -n "$PREVIOUS" ] && [ "$RELEASE_REAL" = "$PREVIOUS" ]; }; then
               continue
             fi
 
             COUNT=$((COUNT + 1))
             if [ "$COUNT" -gt "$((KEEP_RELEASES - 2))" ]; then
-              case "$RELEASE" in
+              case "$RELEASE_REAL" in
                 "$RELEASES_DIR"/*)
-                  rm -rf -- "$RELEASE"
+                  rm -rf -- "$RELEASE_REAL"
                   ;;
                 *)
                   echo "ERROR: Refusing to delete outside release directory."
@@ -537,6 +636,10 @@ jobs:
             "${EC2_USER}@${EC2_HOST}" \
             "RELEASE_ID='${RELEASE_ID}' bash -s" <<'REMOTE'
           set -euo pipefail
+          if ! [[ "$RELEASE_ID" =~ ^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{7,40}$ ]]; then
+            echo "ERROR: Invalid RELEASE_ID format: $RELEASE_ID"
+            exit 1
+          fi
           rm -f -- \
             "/tmp/frontend-${RELEASE_ID}.tar.gz" \
             "/tmp/frontend-${RELEASE_ID}.sha256" \
