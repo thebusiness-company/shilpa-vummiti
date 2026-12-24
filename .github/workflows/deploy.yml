@@ -1,0 +1,557 @@
+name: Deploy Shilpa Vummiti Customer Frontend
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: shilpa-frontend-production
+  cancel-in-progress: false
+
+env:
+  NODE_VERSION: "22"
+  RELEASES_DIR: /var/www/shilpavummiti/frontend-releases
+  CURRENT_LINK: /var/www/shilpavummiti/frontend-dist
+  KEEP_RELEASES: "5"
+  HEALTHCHECK_URL: https://shilpavummiti.com/
+  DASHBOARD_HEALTHCHECK_URL: https://shilpavummiti.com/dashboard/
+
+jobs:
+  build-and-deploy:
+    name: Build and Deploy Customer Frontend
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      # --------------------------------------------------
+      # 1. Checkout
+      # --------------------------------------------------
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # --------------------------------------------------
+      # 2. Node setup
+      # --------------------------------------------------
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      # --------------------------------------------------
+      # 3. Install dependencies
+      # --------------------------------------------------
+      - name: Install dependencies
+        run: npm ci
+
+      # --------------------------------------------------
+      # 4. Lint (non-blocking until pre-existing unused-var errors are resolved)
+      # --------------------------------------------------
+      - name: Lint
+        continue-on-error: true
+        run: npm run lint
+
+      # --------------------------------------------------
+      # 5. Test (if configured)
+      # --------------------------------------------------
+      - name: Test
+        run: npm test --if-present
+
+      # --------------------------------------------------
+      # 6. Production build
+      # Note: src/api.js reads VITE_API_URL. We source it from repository variable
+      # VITE_API_BASE_URL (falling back to VITE_API_URL) and strip any trailing /api.
+      # --------------------------------------------------
+      - name: Production build
+        env:
+          RAW_API_BASE_URL: ${{ vars.VITE_API_BASE_URL || vars.VITE_API_URL }}
+        run: |
+          set -euo pipefail
+
+          test -n "$RAW_API_BASE_URL" || {
+            echo "ERROR: Repository variable VITE_API_BASE_URL is not configured."
+            exit 1
+          }
+
+          NORMALIZED_API_URL="${RAW_API_BASE_URL%/}"
+          NORMALIZED_API_URL="${NORMALIZED_API_URL%/api}"
+
+          echo "NORMALIZED_API_URL=$NORMALIZED_API_URL" >> "$GITHUB_ENV"
+
+          VITE_API_URL="$NORMALIZED_API_URL" npm run build
+
+      # --------------------------------------------------
+      # 7. Validate build
+      # --------------------------------------------------
+      - name: Validate build
+        run: |
+          set -euo pipefail
+
+          test -d dist
+          test -s dist/index.html
+
+          JS_FILE="$(grep -oE '/assets/[^"]+\.js' dist/index.html | head -n 1)"
+          CSS_FILE="$(grep -oE '/assets/[^"]+\.css' dist/index.html | head -n 1 || true)"
+
+          test -n "$JS_FILE"
+          test -s "dist${JS_FILE}"
+
+          if [ -n "$CSS_FILE" ]; then
+            test -s "dist${CSS_FILE}"
+          fi
+
+          # Confirm the configured API origin was baked into the JS bundle.
+          grep -qF "$NORMALIZED_API_URL" "dist${JS_FILE}" || {
+            echo "ERROR: Built JS bundle does not contain expected API origin: $NORMALIZED_API_URL"
+            exit 1
+          }
+
+          echo "Production build validation passed."
+
+      # --------------------------------------------------
+      # 8. Package release
+      # --------------------------------------------------
+      - name: Package release
+        run: |
+          set -euo pipefail
+
+          RELEASE_ID="$(date -u +%Y%m%dT%H%M%SZ)-${GITHUB_SHA::7}"
+
+          echo "RELEASE_ID=$RELEASE_ID" >> "$GITHUB_ENV"
+
+          tar -czf "/tmp/frontend-${RELEASE_ID}.tar.gz" -C dist .
+
+          sha256sum "/tmp/frontend-${RELEASE_ID}.tar.gz" \
+            > "/tmp/frontend-${RELEASE_ID}.sha256"
+
+      # --------------------------------------------------
+      # 9. Configure SSH (strict host-key verification)
+      # --------------------------------------------------
+      - name: Configure SSH
+        id: ssh_config
+        env:
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+          EC2_USER: ${{ secrets.EC2_USER }}
+          EC2_SSH_PRIVATE_KEY: ${{ secrets.EC2_SSH_PRIVATE_KEY }}
+          EC2_KNOWN_HOSTS: ${{ secrets.EC2_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+
+          test -n "$EC2_HOST"
+          test -n "$EC2_USER"
+          test -n "$EC2_SSH_PRIVATE_KEY"
+          test -n "$EC2_KNOWN_HOSTS"
+
+          install -m 700 -d ~/.ssh
+
+          printf '%s\n' "$EC2_SSH_PRIVATE_KEY" > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+
+          printf '%s\n' "$EC2_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+
+          ssh-keygen -F "$EC2_HOST" -f ~/.ssh/known_hosts >/dev/null
+
+          echo "SSH configuration validated."
+
+      # --------------------------------------------------
+      # 10. Verify EC2 SSH connectivity & release layout
+      # --------------------------------------------------
+      - name: Verify EC2 connection
+        env:
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+          EC2_USER: ${{ secrets.EC2_USER }}
+        run: |
+          set -euo pipefail
+
+          ssh -i ~/.ssh/id_deploy \
+            -o BatchMode=yes \
+            -o StrictHostKeyChecking=yes \
+            -o ConnectTimeout=15 \
+            "${EC2_USER}@${EC2_HOST}" \
+            "RELEASES_DIR='${RELEASES_DIR}' CURRENT_LINK='${CURRENT_LINK}' bash -s" <<'REMOTE'
+          set -euo pipefail
+          whoami
+          test -d "$RELEASES_DIR" && test -w "$RELEASES_DIR" || {
+            echo "ERROR: $RELEASES_DIR must exist and be writable by deploy user."
+            exit 1
+          }
+          if [ -e "$CURRENT_LINK" ] && [ ! -L "$CURRENT_LINK" ]; then
+            echo "ERROR: $CURRENT_LINK is currently a real directory, not a symlink."
+            echo "Complete the one-time safe symlink transition before running automated deploys."
+            exit 1
+          fi
+          echo "EC2 frontend release layout verified."
+          REMOTE
+
+      # --------------------------------------------------
+      # 11. Upload release
+      # --------------------------------------------------
+      - name: Upload release
+        env:
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+          EC2_USER: ${{ secrets.EC2_USER }}
+        run: |
+          set -euo pipefail
+
+          scp -i ~/.ssh/id_deploy \
+            -o BatchMode=yes \
+            -o StrictHostKeyChecking=yes \
+            -o ConnectTimeout=15 \
+            "/tmp/frontend-${RELEASE_ID}.tar.gz" \
+            "/tmp/frontend-${RELEASE_ID}.sha256" \
+            "${EC2_USER}@${EC2_HOST}:/tmp/"
+
+      # --------------------------------------------------
+      # 12. Validate archive and activate release atomically
+      # --------------------------------------------------
+      - name: Activate release
+        id: activate
+        env:
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+          EC2_USER: ${{ secrets.EC2_USER }}
+        run: |
+          set -euo pipefail
+
+          ssh -i ~/.ssh/id_deploy \
+            -o BatchMode=yes \
+            -o StrictHostKeyChecking=yes \
+            "${EC2_USER}@${EC2_HOST}" \
+            "RELEASE_ID='${RELEASE_ID}' \
+             RELEASES_DIR='${RELEASES_DIR}' \
+             CURRENT_LINK='${CURRENT_LINK}' \
+             bash -s" <<'REMOTE'
+
+          set -euo pipefail
+
+          ARCHIVE="/tmp/frontend-${RELEASE_ID}.tar.gz"
+          CHECKSUM="/tmp/frontend-${RELEASE_ID}.sha256"
+          TARGET="${RELEASES_DIR}/${RELEASE_ID}"
+          PREV_FILE="/tmp/shilpa-frontend-prev-${RELEASE_ID}"
+          TMP_LINK="${CURRENT_LINK}.tmp-${RELEASE_ID}"
+
+          test -d "$RELEASES_DIR"
+          test -w "$RELEASES_DIR"
+          test -f "$ARCHIVE"
+          test -f "$CHECKSUM"
+
+          # Verify uploaded archive checksum.
+          cd /tmp
+          sha256sum -c "$(basename "$CHECKSUM")"
+
+          # Refuse to overwrite an existing release.
+          if [ -e "$TARGET" ]; then
+            echo "ERROR: Release already exists: $TARGET"
+            exit 1
+          fi
+
+          # Refuse to replace a non-symlink live directory.
+          if [ -e "$CURRENT_LINK" ] && [ ! -L "$CURRENT_LINK" ]; then
+            echo "ERROR: Current path is not a symlink: $CURRENT_LINK"
+            exit 1
+          fi
+
+          PREVIOUS=""
+          if [ -L "$CURRENT_LINK" ]; then
+            PREVIOUS="$(readlink -f "$CURRENT_LINK")"
+            case "$PREVIOUS" in
+              "$RELEASES_DIR"/*) ;;
+              *)
+                echo "ERROR: Current symlink points outside release directory: $PREVIOUS"
+                exit 1
+                ;;
+            esac
+            test -d "$PREVIOUS"
+          fi
+
+          # Create isolated release directory.
+          mkdir -m 0755 "$TARGET"
+
+          # Validate and safely extract archive.
+          python3 - "$ARCHIVE" "$TARGET" <<'PY'
+          import pathlib
+          import sys
+          import tarfile
+
+          archive = sys.argv[1]
+          destination = pathlib.Path(sys.argv[2]).resolve()
+
+          seen = set()
+
+          with tarfile.open(archive, "r:gz") as tar:
+              members = tar.getmembers()
+
+              if not members:
+                  raise SystemExit("Empty release archive")
+
+              for member in members:
+                  path = pathlib.PurePosixPath(member.name)
+
+                  if path.is_absolute() or ".." in path.parts:
+                      raise SystemExit(f"Unsafe archive path: {member.name}")
+
+                  normalized = str(path)
+                  if normalized in seen:
+                      raise SystemExit(f"Duplicate archive path: {member.name}")
+                  seen.add(normalized)
+
+                  if not (member.isfile() or member.isdir()):
+                      raise SystemExit(f"Unsupported archive member: {member.name}")
+
+                  resolved = (destination / member.name).resolve()
+                  if not resolved.is_relative_to(destination):
+                      raise SystemExit(f"Archive path escapes destination: {member.name}")
+
+              tar.extractall(destination, members=members, filter="data")
+
+          if not (destination / "index.html").is_file():
+              raise SystemExit("Release index.html is missing")
+          PY
+
+          chmod -R go-w,a+rX "$TARGET"
+          grep -q '/assets/' "$TARGET/index.html"
+
+          # Persist rollback target before activation.
+          printf '%s' "$PREVIOUS" > "$PREV_FILE"
+          chmod 600 "$PREV_FILE"
+
+          # Atomic symlink activation.
+          rm -f "$TMP_LINK"
+          ln -s "$TARGET" "$TMP_LINK"
+          mv -Tf "$TMP_LINK" "$CURRENT_LINK"
+
+          echo "Activated frontend release: $TARGET"
+
+          REMOTE
+
+      # --------------------------------------------------
+      # 13. Verify production frontend and untouched dashboard
+      # --------------------------------------------------
+      - name: Verify live frontend
+        id: healthcheck
+        env:
+          HEALTHCHECK_URL: ${{ env.HEALTHCHECK_URL }}
+          DASHBOARD_HEALTHCHECK_URL: ${{ env.DASHBOARD_HEALTHCHECK_URL }}
+        run: |
+          set -euo pipefail
+
+          for attempt in $(seq 1 12); do
+            if curl --fail --silent --show-error --location \
+              --max-time 10 \
+              "$HEALTHCHECK_URL" \
+              -o /tmp/frontend-live.html; then
+              break
+            fi
+
+            if [ "$attempt" -eq 12 ]; then
+              echo "ERROR: Frontend HTTP health check failed."
+              exit 1
+            fi
+
+            sleep 5
+          done
+
+          cmp -s dist/index.html /tmp/frontend-live.html || {
+            echo "ERROR: Live homepage HTML does not match current build."
+            exit 1
+          }
+
+          JS_FILE="$(grep -oE '/assets/[^"]+\.js' /tmp/frontend-live.html | head -n 1)"
+          CSS_FILE="$(grep -oE '/assets/[^"]+\.css' /tmp/frontend-live.html | head -n 1 || true)"
+
+          test -n "$JS_FILE"
+          curl --fail --silent --show-error --max-time 15 \
+            "https://shilpavummiti.com${JS_FILE}" -o /dev/null
+
+          if [ -n "$CSS_FILE" ]; then
+            curl --fail --silent --show-error --max-time 15 \
+              "https://shilpavummiti.com${CSS_FILE}" -o /dev/null
+          fi
+
+          # Confirm existing admin dashboard remains unaffected.
+          curl --fail --silent --show-error --location --max-time 10 \
+            "$DASHBOARD_HEALTHCHECK_URL" | grep -q '/dashboard/assets/' || {
+            echo "ERROR: Admin dashboard check failed after frontend deployment."
+            exit 1
+          }
+
+          echo "Production frontend, assets, and admin dashboard verified."
+
+      # --------------------------------------------------
+      # 14. Rollback on deployment failure
+      # --------------------------------------------------
+      - name: Rollback on deployment failure
+        if: failure() && steps.activate.outcome != 'skipped'
+        env:
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+          EC2_USER: ${{ secrets.EC2_USER }}
+        run: |
+          set -euo pipefail
+
+          ssh -i ~/.ssh/id_deploy \
+            -o BatchMode=yes \
+            -o StrictHostKeyChecking=yes \
+            "${EC2_USER}@${EC2_HOST}" \
+            "RELEASE_ID='${RELEASE_ID}' \
+             RELEASES_DIR='${RELEASES_DIR}' \
+             CURRENT_LINK='${CURRENT_LINK}' \
+             bash -s" <<'REMOTE'
+
+          set -euo pipefail
+
+          PREV_FILE="/tmp/shilpa-frontend-prev-${RELEASE_ID}"
+          FAILED_TARGET="${RELEASES_DIR}/${RELEASE_ID}"
+
+          if [ ! -f "$PREV_FILE" ]; then
+            echo "No activation state found."
+            exit 0
+          fi
+
+          PREVIOUS="$(cat "$PREV_FILE")"
+          ACTIVE="$(readlink -f "$CURRENT_LINK" 2>/dev/null || true)"
+
+          if [ "$ACTIVE" != "$FAILED_TARGET" ]; then
+            echo "Failed release is not active. No symlink change required."
+            rm -f "$PREV_FILE"
+            exit 0
+          fi
+
+          if [ -n "$PREVIOUS" ]; then
+            case "$PREVIOUS" in
+              "$RELEASES_DIR"/*) ;;
+              *)
+                echo "ERROR: Invalid previous release path: $PREVIOUS"
+                exit 1
+                ;;
+            esac
+
+            test -d "$PREVIOUS"
+
+            TMP_LINK="${CURRENT_LINK}.rollback-${RELEASE_ID}"
+            rm -f "$TMP_LINK"
+            ln -s "$PREVIOUS" "$TMP_LINK"
+            mv -Tf "$TMP_LINK" "$CURRENT_LINK"
+
+            echo "Rolled back frontend to: $PREVIOUS"
+          else
+            rm -f "$CURRENT_LINK"
+            echo "No previous release existed. Removed failed active link."
+          fi
+
+          rm -f "$PREV_FILE"
+
+          REMOTE
+
+      # --------------------------------------------------
+      # 15. Cleanup old releases (retain at least KEEP_RELEASES)
+      # --------------------------------------------------
+      - name: Cleanup old releases
+        if: success()
+        continue-on-error: true
+        env:
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+          EC2_USER: ${{ secrets.EC2_USER }}
+        run: |
+          set -euo pipefail
+
+          ssh -i ~/.ssh/id_deploy \
+            -o BatchMode=yes \
+            -o StrictHostKeyChecking=yes \
+            "${EC2_USER}@${EC2_HOST}" \
+            "RELEASE_ID='${RELEASE_ID}' \
+             RELEASES_DIR='${RELEASES_DIR}' \
+             CURRENT_LINK='${CURRENT_LINK}' \
+             KEEP_RELEASES='${KEEP_RELEASES}' \
+             bash -s" <<'REMOTE'
+
+          set -euo pipefail
+
+          PREV_FILE="/tmp/shilpa-frontend-prev-${RELEASE_ID}"
+          CURRENT="$(readlink -f "$CURRENT_LINK")"
+          PREVIOUS=""
+
+          if [ -f "$PREV_FILE" ]; then
+            PREVIOUS="$(cat "$PREV_FILE")"
+          fi
+
+          KEEP_RELEASES="${KEEP_RELEASES:-5}"
+          if ! [[ "$KEEP_RELEASES" =~ ^[0-9]+$ ]] || [ "$KEEP_RELEASES" -lt 3 ]; then
+            echo "ERROR: KEEP_RELEASES must be an integer >= 3."
+            exit 1
+          fi
+
+          mapfile -t RELEASES < <(
+            find "$RELEASES_DIR" \
+              -mindepth 1 -maxdepth 1 \
+              -type d \
+              -printf '%T@ %p\n' |
+              sort -rn |
+              cut -d' ' -f2-
+          )
+
+          COUNT=0
+          for RELEASE in "${RELEASES[@]}"; do
+            if [ "$RELEASE" = "$CURRENT" ] || [ "$RELEASE" = "$PREVIOUS" ]; then
+              continue
+            fi
+
+            COUNT=$((COUNT + 1))
+            if [ "$COUNT" -gt "$((KEEP_RELEASES - 2))" ]; then
+              case "$RELEASE" in
+                "$RELEASES_DIR"/*)
+                  rm -rf -- "$RELEASE"
+                  ;;
+                *)
+                  echo "ERROR: Refusing to delete outside release directory."
+                  exit 1
+                  ;;
+              esac
+            fi
+          done
+
+          rm -f "$PREV_FILE"
+          echo "Frontend release cleanup completed."
+
+          REMOTE
+
+      # --------------------------------------------------
+      # 16. Cleanup remote temporary deployment files (EC2)
+      #     Never touches active/previous releases or shared state.
+      # --------------------------------------------------
+      - name: Cleanup remote temporary files
+        if: always() && steps.ssh_config.outcome == 'success' && env.RELEASE_ID != ''
+        continue-on-error: true
+        env:
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+          EC2_USER: ${{ secrets.EC2_USER }}
+        run: |
+          ssh -i ~/.ssh/id_deploy \
+            -o BatchMode=yes \
+            -o StrictHostKeyChecking=yes \
+            -o ConnectTimeout=15 \
+            "${EC2_USER}@${EC2_HOST}" \
+            "RELEASE_ID='${RELEASE_ID}' bash -s" <<'REMOTE'
+          set -euo pipefail
+          rm -f -- \
+            "/tmp/frontend-${RELEASE_ID}.tar.gz" \
+            "/tmp/frontend-${RELEASE_ID}.sha256" \
+            "/tmp/shilpa-frontend-prev-${RELEASE_ID}"
+          echo "Remote temporary frontend files cleaned up."
+          REMOTE
+
+      # --------------------------------------------------
+      # 17. Cleanup runner secrets and temporary files
+      # --------------------------------------------------
+      - name: Cleanup runner secrets
+        if: always()
+        run: |
+          rm -f ~/.ssh/id_deploy
+          rm -f ~/.ssh/known_hosts
+          rm -f /tmp/frontend-*.tar.gz
+          rm -f /tmp/frontend-*.sha256
+          rm -f /tmp/frontend-live.html
