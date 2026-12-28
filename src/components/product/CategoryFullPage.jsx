@@ -52,8 +52,9 @@ export default function CategoryFullPage() {
     queryFn: () => getProductsByCategory(id),
     enabled: !!id,
   });
-  console.log(products);
-  const categoryName = products?.data?.[0]?.category_name || "";
+  const productList = Array.isArray(products?.data) ? products.data : [];
+  const wishlistItems = Array.isArray(wishlist) ? wishlist : [];
+  const categoryName = productList[0]?.category_name || "";
 
     useEffect(() => {
       const fetchWishlist = async () => {
@@ -80,7 +81,7 @@ export default function CategoryFullPage() {
   if (isError) return <Loader text="Failed to Load Products"/>;
   
       const handleWishlistToggle = async (product) => {
-        const iswishlisted = wishlist.some(
+        const iswishlisted = wishlistItems.some(
           (item) => item.product?.id === product.id
         );
 
@@ -111,7 +112,7 @@ return (
       initial="hidden"
       animate="visible"
     >
-      {products?.data.map((prod) => (
+      {productList.map((prod) => (
         <motion.div
           key={prod.id}
           className="text-center group relative"
@@ -136,7 +137,7 @@ return (
             onClick={() => handleWishlistToggle(prod)}
             className="absolute top-2 right-2 z-10 cursor-pointer"
           >
-            {wishlist.some((item) => item.product?.id === prod.id) ? (
+            {wishlistItems.some((item) => item.product?.id === prod.id) ? (
               <Heart className="w-5 h-5 fill-[#DB2961] stroke-[#DB2961] z-10" />
             ) : (
               <Heart className="w-5 h-5 stroke-black z-10" />

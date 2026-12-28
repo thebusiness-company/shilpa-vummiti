@@ -43,13 +43,10 @@ const Signup = () => {
 
     const googleSignup = useGoogleLogin({
       onSuccess: async (tokenResponse) => {
-        console.log("googleAccessToken", tokenResponse.access_token);
-
         try {
           const res = await axios.post(`${API_URL}/rest-auth/google/`, {
             access_token: tokenResponse.access_token,
           });
-          console.log("google Login response:", res.data);
           localStorage.setItem("access", res.data.access);
           localStorage.setItem("refresh", res.data.refresh);
 

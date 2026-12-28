@@ -34,13 +34,18 @@ const ProtectedRoute = ({ children }) => {
                 setLoading(false);
                 return;
             }
-            const decoded = jwtDecode(token);
-            const expiry_date = decoded.exp;
-            const current_date = Math.floor(Date.now() / 1000);
-            if (expiry_date < current_date) {
+            try {
+                const decoded = jwtDecode(token);
+                const expiry_date = decoded?.exp;
+                const current_date = Math.floor(Date.now() / 1000);
+                if (typeof expiry_date !== 'number' || expiry_date < current_date) {
+                    await refreshToken();
+                } else {
+                    setIsAuthorized(true);
+                }
+            } catch {
+                localStorage.removeItem('access');
                 await refreshToken();
-            } else {
-                setIsAuthorized(true);
             }
             setLoading(false);
         };

@@ -4,8 +4,9 @@ import API from "../api";
 // ✅ Get Wishlist (GET /wishlist/?cart_code=...)
 export const getWishlist = async () => {
   const cartCode = localStorage.getItem("cart_code");
-  const response = await API.get(`/wishlist/?cart_code=${cartCode}`);
-  return response.data;
+  if (!cartCode) return [];
+  const response = await API.get(`/wishlist/?cart_code=${encodeURIComponent(cartCode)}`);
+  return Array.isArray(response?.data) ? response.data : [];
 };
 
 // ✅ Delete Wishlist Item (DELETE /wishlist/)

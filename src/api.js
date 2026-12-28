@@ -1,30 +1,70 @@
 import axios from "axios";
 import { jwtDecode } from "jwt-decode";
 
-export const API_URL = import.meta.env.VITE_API_URL
+const rawApiUrl = (import.meta.env.VITE_API_URL || "").trim().replace(/\/+$/, "");
+const normalizedApiUrl = rawApiUrl.endsWith("/api")
+  ? rawApiUrl.slice(0, -4)
+  : rawApiUrl;
+
+export const API_URL =
+  normalizedApiUrl || (import.meta.env.DEV ? "http://localhost:8000" : "");
+
+export const isValidToken = (token) => {
+  if (!token || typeof token !== "string") return false;
+  try {
+    const decoded = jwtDecode(token);
+    if (!decoded || typeof decoded.exp !== "number") return false;
+    const currentTime = Math.floor(Date.now() / 1000);
+    return decoded.exp > currentTime;
+  } catch {
+    return false;
+  }
+};
 
 export const API = axios.create({
-  baseURL: `${import.meta.env.VITE_API_URL}/api/`,
+  baseURL: API_URL ? `${API_URL}/api/` : "/api/",
+  headers: {
+    Accept: "application/json",
+  },
 });
 
 API.interceptors.request.use(
   (config) => {
     const token = localStorage.getItem("access");
     if (token) {
-      const decoded = jwtDecode(token);
-      const expiry_date = decoded.exp;
-      const current_time = Math.floor(Date.now() / 1000);
-
-      // ✅ Only attach token if it is still valid
-      if (expiry_date > current_time) {
+      if (isValidToken(token)) {
+        config.headers = config.headers || {};
         config.headers.Authorization = `Bearer ${token}`;
+      } else {
+        // Clear expired/corrupted access token to avoid sending invalid headers.
+        localStorage.removeItem("access");
       }
     }
     return config;
   },
-  (error) => {
-    return Promise.reject(error);
-  }
+  (error) => Promise.reject(error)
+);
+
+API.interceptors.response.use(
+  (response) => {
+    const contentType = String(response?.headers?.["content-type"] || "").toLowerCase();
+    const isHtmlContentType = contentType.includes("text/html");
+    const isHtmlBody =
+      typeof response?.data === "string" &&
+      /^\s*<!doctype\s+html/i.test(response.data);
+
+    if (isHtmlContentType || isHtmlBody) {
+      const err = new Error(
+        "Received HTML instead of JSON from the API. Verify VITE_API_URL and backend routing."
+      );
+      err.response = response;
+      err.code = "INVALID_CONTENT_TYPE";
+      return Promise.reject(err);
+    }
+
+    return response;
+  },
+  (error) => Promise.reject(error)
 );
 
 export default API;

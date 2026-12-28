@@ -24,24 +24,86 @@ import ResetPassword from './pages/ResetPassword';
 import ForgotPassword from './pages/ForgetPassword';
 import OrderDetails from './components/order/OrderDetails';
 import ReturnandExchangePolicy from './pages/ReturnandExchangePolicy';
+import ErrorBoundary from './components/ui/ErrorBoundary';
+import { CART_CODE_CHANGED_EVENT, clearStoredCartCode, getStoredCartCode } from './GenerateCardCode';
+
 const App = () => {
-  const[numCartItems, setNumCartItems] = useState(0);
-  const cart_code = localStorage.getItem('cart_code');
+  const [numCartItems, setNumCartItems] = useState(0);
+  const [cartCode, setCartCode] = useState(() => getStoredCartCode());
 
   useEffect(() => {
-    if (cart_code) {
-      API.get(`get_cart_status?cart_code=${cart_code}`)
-        .then((response) => {
-          console.log(response.data.data.num_of_items,'num_cart_items');
-          setNumCartItems(response.data.data.num_of_items);
-        })
-        .catch((error) => {
-          console.error(error.message);
-        });
+    const syncCartCode = (event) => {
+      const nextCode =
+        event?.detail && typeof event.detail.cartCode === 'string'
+          ? event.detail.cartCode.trim()
+          : getStoredCartCode();
+      setCartCode((prev) => (prev === nextCode ? prev : nextCode));
+      if (!nextCode) {
+        setNumCartItems(0);
+      }
+    };
+
+    const handleStorage = (event) => {
+      if (event.key === 'cart_code' || event.key === null) {
+        syncCartCode();
+      }
+    };
+
+    window.addEventListener(CART_CODE_CHANGED_EVENT, syncCartCode);
+    window.addEventListener('storage', handleStorage);
+    return () => {
+      window.removeEventListener(CART_CODE_CHANGED_EVENT, syncCartCode);
+      window.removeEventListener('storage', handleStorage);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!cartCode) {
+      setNumCartItems(0);
+      return undefined;
     }
-  }, [cart_code]);
+
+    const controller = new AbortController();
+    let active = true;
+
+    API.get(`get_cart_status/?cart_code=${encodeURIComponent(cartCode)}`, {
+      signal: controller.signal,
+    })
+      .then((response) => {
+        if (!active) return;
+        if (response?.data?.cart_paid) {
+          clearStoredCartCode();
+          setNumCartItems(0);
+          return;
+        }
+        const count = response?.data?.data?.num_of_items;
+        if (typeof count === 'number' && Number.isFinite(count) && count >= 0) {
+          setNumCartItems(count);
+        } else {
+          setNumCartItems(0);
+        }
+      })
+      .catch((error) => {
+        if (
+          !active ||
+          error?.name === 'CanceledError' ||
+          error?.code === 'ERR_CANCELED'
+        ) {
+          return;
+        }
+        if (error?.response?.status !== 404) {
+          console.error('Failed to fetch cart status:', error.message);
+        }
+        setNumCartItems(0);
+      });
+
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [cartCode]);
   return (
-    <>
+    <ErrorBoundary>
       <Router>
         <Routes>
           
@@ -60,7 +122,7 @@ const App = () => {
             <Route path='/care' element={<ProductCare/>}/>
             <Route path='/authenticity' element={<Authenticity/>}/>
             <Route path="*" element={<NotFound/>}/>
-            <Route path="/order-confirmation/:orderId" element={<OrderConfirmation />} />
+            <Route path="/order-confirmation/:orderId" element={<OrderConfirmation setNumCartItems={setNumCartItems} />} />
             <Route path='/my-orders' element={<OrderDetails/>} />
             <Route path='/returns-exchange' element={<ReturnandExchangePolicy/>} />
 
@@ -74,7 +136,7 @@ const App = () => {
           
         </Routes>
       </Router>
-    </>
+    </ErrorBoundary>
   )
 }
 

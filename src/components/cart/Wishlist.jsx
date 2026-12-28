@@ -28,6 +28,7 @@ const Wishlist = () => {
     queryKey: ["wishlist"],
     queryFn: getWishlist,
   });
+  const wishlistItems = Array.isArray(wishlist) ? wishlist : [];
 
   const deleteMutation = useMutation({
     mutationFn: deleteWishlistItem,
@@ -67,11 +68,11 @@ const Wishlist = () => {
         Don’t lose your favorites anymore
       </h2>
 
-      {wishlist.length === 0 ? (
+      {wishlistItems.length === 0 ? (
         <p className="text-gray-500">Your wishlist is empty.</p>
       ) : (
         <div className="grid grid-cols-2 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4 w-full">
-          {wishlist.map(({ id, product }) => (
+          {wishlistItems.map(({ id, product }) => (
             <motion.div
               key={id}
               initial={{ opacity: 0, y: 20 }}

@@ -1,17 +1,18 @@
 // CategoryProductView.jsx
 import { useQuery } from '@tanstack/react-query';
-import { getCategories} from '../../hooks/useProducts';
-import { useNavigate,Link } from 'react-router-dom';
+import { getCategories } from '../../hooks/useProducts';
+import { useNavigate } from 'react-router-dom';
 import { API_URL } from '../../api';
 import CategoryGridSkeleton from '../ui/CategoryGridSkeleton';
 
-
 export default function CategoryProductView() {
   const navigate = useNavigate();
-  
-  const { data: categories,
+
+  const {
+    data: categoriesResponse,
     isLoading,
-   } = useQuery({
+    isError,
+  } = useQuery({
     queryKey: ['categories'],
     queryFn: getCategories,
   });
@@ -24,10 +25,27 @@ export default function CategoryProductView() {
     return <CategoryGridSkeleton />;
   }
 
+  // Backend GET /api/categories/ returns a JSON array of Category objects.
+  const categoriesList = Array.isArray(categoriesResponse?.data)
+    ? [...categoriesResponse.data].sort((a, b) => (a?.id ?? 0) - (b?.id ?? 0))
+    : [];
+
+  if (isError) {
+    return (
+      <div className="py-12 px-4 text-center text-sm md:text-base text-gray-600">
+        Unable to load categories right now. Please try again later.
+      </div>
+    );
+  }
+
+  if (categoriesList.length === 0) {
+    return null;
+  }
+
   return (
     <div className="relative mb-6 lg:mb-10 mt-2">
       <div className="grid grid-cols-3 sm:grid-cols-3 md:grid-cols-3 lg:grid-cols-3 gap-4 mt-5 lg:mt-15 lg:mb-10 lg:gap-10 transition-all duration-500 w-full max-w-[90%] mx-auto">
-        {categories?.data?.slice().sort((a, b) => a.id - b.id).map((cat) => (
+        {categoriesList.map((cat) => (
           <div
             key={cat.id}
             onClick={() => handleCategoryClick(cat.id)}

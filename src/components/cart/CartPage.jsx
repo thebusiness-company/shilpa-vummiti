@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {motion, AnimatePresence } from "framer-motion";
 import { HiMiniPlus } from "react-icons/hi2";
@@ -7,26 +7,40 @@ import { useNavigate } from "react-router-dom";
 import API, { API_URL } from "../../api";
 import { addToWishlist } from "../../hooks/wishlistApi";
 import toast from "react-hot-toast";
-import Loader from "../ui/Loader";
 import img from '../../assets/images/orderdetails.webp'
 import logo from '../../assets/images/Logo.png'
-import { X } from "lucide-react";
-import { Heart } from "lucide-react";
-import { useRef } from "react";
+import { X, Heart } from "lucide-react";
 import CartpageSkeleton from "../ui/CartpageSkeleton";
 import { getProductCode } from "../../utils/productCode";
+import {
+  CART_CODE_CHANGED_EVENT,
+  clearStoredCartCode,
+  getStoredCartCode,
+} from "../../GenerateCardCode";
 
-// Fetch cart items from backend using stored cart code
-const fetchCartItems = async () => {
-  const cartCode = localStorage.getItem("cart_code");
+// Fetch cart items from backend using a validated, non-empty cart code
+const fetchCartItems = async (cartCode, signal) => {
+  const normalized = typeof cartCode === "string" ? cartCode.trim() : "";
+  if (!normalized) {
+    return { items: [], cartPaid: false };
+  }
+
   try {
-    const response = await API.get(`cart-items/?cart_code=${cartCode}`);
-    return response.data.data;
+    const response = await API.get(
+      `cart-items/?cart_code=${encodeURIComponent(normalized)}`,
+      { signal }
+    );
+    const items = Array.isArray(response?.data?.data) ? response.data.data : [];
+    const cartPaid = Boolean(response?.data?.cart_paid);
+    return { items, cartPaid };
   } catch (error) {
-    if (error.response.status === 404) {
-      return [];
+    if (error?.name === "CanceledError" || error?.code === "ERR_CANCELED") {
+      throw error;
     }
-    console.log("Cart Error: ", error);
+    if (error?.response?.status === 404) {
+      return { items: [], cartPaid: false };
+    }
+    console.error("Cart fetch error:", error.message);
     throw error;
   }
 };
@@ -36,10 +50,38 @@ const CartPage = ({setNumCartItems}) => {
   const [showAddressForm, setShowAddressForm] = useState(false);
   const [isProcessingPayment, setIsProcessingPayment] = useState(false);
   const [paymentError, setPaymentError] = useState(null);
+  const [cartCode, setCartCode] = useState(() => getStoredCartCode());
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const access = localStorage.getItem("access");
   const formRef = useRef(null);
+  const checkoutInFlightRef = useRef(false);
+  const verifyInFlightRef = useRef(false);
+
+  const normalizedCartCode = typeof cartCode === "string" ? cartCode.trim() : "";
+
+  useEffect(() => {
+    const syncCartCode = (event) => {
+      const nextCode =
+        event?.detail && typeof event.detail.cartCode === "string"
+          ? event.detail.cartCode.trim()
+          : getStoredCartCode();
+      setCartCode(nextCode);
+    };
+
+    const handleStorage = (event) => {
+      if (event.key === "cart_code" || event.key === null) {
+        syncCartCode();
+      }
+    };
+
+    window.addEventListener(CART_CODE_CHANGED_EVENT, syncCartCode);
+    window.addEventListener("storage", handleStorage);
+    return () => {
+      window.removeEventListener(CART_CODE_CHANGED_EVENT, syncCartCode);
+      window.removeEventListener("storage", handleStorage);
+    };
+  }, []);
 
   const [address, setAddress] = useState({
     orderedname: "",
@@ -52,11 +94,58 @@ const CartPage = ({setNumCartItems}) => {
     country: ""
   });
 
-  // Fetch cart items query
-  const { data: cartItems = [], isLoading, error } = useQuery({
-    queryKey: ["cartItems"],
-    queryFn: fetchCartItems,
+  // Fetch cart items query — never runs when cart_code is empty/missing
+  const {
+    data: cartQueryData,
+    isLoading,
+    isError,
+    error,
+    refetch,
+  } = useQuery({
+    queryKey: ["cartItems", normalizedCartCode],
+    queryFn: ({ signal }) => fetchCartItems(normalizedCartCode, signal),
+    enabled: Boolean(normalizedCartCode),
+    retry: (failureCount, err) => {
+      const status = err?.response?.status;
+      if (status === 400 || status === 404 || status === 401 || status === 403) {
+        return false;
+      }
+      return failureCount < 2;
+    },
   });
+
+  const cartItems =
+    normalizedCartCode && Array.isArray(cartQueryData?.items)
+      ? cartQueryData.items
+      : [];
+
+  // If the stored cart_code belongs to an already-paid order, clear it safely
+  useEffect(() => {
+    if (cartQueryData?.cartPaid && normalizedCartCode) {
+      clearStoredCartCode();
+      setCartCode("");
+      queryClient.removeQueries({ queryKey: ["cartItems", normalizedCartCode] });
+      if (typeof setNumCartItems === "function") {
+        setNumCartItems(0);
+      }
+    }
+  }, [cartQueryData?.cartPaid, normalizedCartCode, queryClient, setNumCartItems]);
+
+  // Keep navbar cart count synchronized with backend cart items
+  useEffect(() => {
+    if (typeof setNumCartItems !== "function") return;
+    if (!normalizedCartCode) {
+      setNumCartItems(0);
+      return;
+    }
+    if (cartQueryData && !cartQueryData.cartPaid && Array.isArray(cartQueryData.items)) {
+      const totalQty = cartQueryData.items.reduce(
+        (sum, item) => sum + (Number(item?.quantity) || 0),
+        0
+      );
+      setNumCartItems(totalQty);
+    }
+  }, [normalizedCartCode, cartQueryData, setNumCartItems]);
 
   // Remove item mutation
   const removeItemMutation = useMutation({
@@ -64,8 +153,9 @@ const CartPage = ({setNumCartItems}) => {
       await API.delete(`cart-items/${itemId}/`);
     },
     onSuccess: () => {
-      queryClient.invalidateQueries(["cartItems"]);
-      setNumCartItems(curr=>curr-1)
+      if (normalizedCartCode) {
+        queryClient.invalidateQueries({ queryKey: ["cartItems", normalizedCartCode] });
+      }
     },
   });
 
@@ -75,7 +165,9 @@ const CartPage = ({setNumCartItems}) => {
       await API.patch(`cart-items/${id}/`, { quantity, product_size });
     },
     onSuccess: () => {
-      queryClient.invalidateQueries(["cartItems"]);
+      if (normalizedCartCode) {
+        queryClient.invalidateQueries({ queryKey: ["cartItems", normalizedCartCode] });
+      }
     },
   });
 
@@ -87,7 +179,7 @@ const CartPage = ({setNumCartItems}) => {
       if (item) {
         removeItemMutation.mutate(item.id);
       }
-      queryClient.invalidateQueries(["wishlist"]);
+      queryClient.invalidateQueries({ queryKey: ["wishlist"] });
       toast.success("Moved to wishlist");
     },
   });
@@ -102,7 +194,7 @@ const CartPage = ({setNumCartItems}) => {
     (sum, item) => sum + parseFloat(item.product.price) * item.quantity,
     0
   );
-  const shippingCharge = 300;
+  const shippingCharge = 0;
   const tax = subtotal * 0.05;
 
   const isShippingFree = subtotal > 10000;
@@ -123,48 +215,101 @@ const CartPage = ({setNumCartItems}) => {
   }
 
   const handleCheckout = async () => {
+    if (checkoutInFlightRef.current) return;
+
+    const checkoutCartCode = getStoredCartCode();
+    if (!checkoutCartCode) {
+      toast.error("Your cart is empty.");
+      setCartCode("");
+      return;
+    }
+
+    checkoutInFlightRef.current = true;
     setIsProcessingPayment(true);
     setPaymentError(null);
     
     try {
       // 1. Create order in backend
       const response = await API.post('create-order/', {
-        cart_code: localStorage.getItem("cart_code"),
+        cart_code: checkoutCartCode,
         amount: Math.round(total * 100) // Convert to paise
       });
 
       const { order_id, amount, razorpay_key } = response.data;
-      console.log("ssssssss","order_id",order_id, "amount",amount, "razorpay_key",razorpay_key);
+      const checkoutKey = typeof razorpay_key === "string" ? razorpay_key.trim() : "";
+
+      if (!checkoutKey) {
+        throw new Error("Razorpay Key ID was not returned by the backend.");
+      }
+
+      if (import.meta.env.DEV) {
+        const prefix = checkoutKey.startsWith("rzp_live_")
+          ? "rzp_live_"
+          : checkoutKey.startsWith("rzp_test_")
+            ? "rzp_test_"
+            : "";
+        const maskedKey = `${prefix}****${checkoutKey.slice(-4)}`;
+        console.info("[Razorpay Checkout DEV]", {
+          apiBaseUrl: API_URL,
+          maskedKeyId: maskedKey,
+          orderId: order_id,
+        });
+      }
 
       // 2. Open Razorpay checkout
       const options = {
-        key: razorpay_key || import.meta.env.REACT_APP_RAZORPAY_KEY_ID,
+        key: checkoutKey,
         amount: amount,
         currency: "INR",
         name: "Shilpa vummiti",
         description: "Order Payment",
         order_id: order_id,
-        handler: async function(response) {
+        handler: async function(rzpResponse) {
+          if (verifyInFlightRef.current) return;
+          verifyInFlightRef.current = true;
+
           try {
             const verifyResponse = await API.post('verify-payment/', {
-              razorpay_payment_id: response.razorpay_payment_id,
-              razorpay_order_id: response.razorpay_order_id,
-              razorpay_signature: response.razorpay_signature,
-              cart_code: localStorage.getItem("cart_code"),
+              razorpay_payment_id: rzpResponse.razorpay_payment_id,
+              razorpay_order_id: rzpResponse.razorpay_order_id,
+              razorpay_signature: rzpResponse.razorpay_signature,
+              cart_code: checkoutCartCode,
               address: address
             });
-            console.log("Payment verification response:", verifyResponse.data);
 
-            toast.success("Payment successful! Order created.");
-            localStorage.removeItem("cart_code")
+            const isConfirmed = Boolean(verifyResponse.data?.is_payment_confirmed);
+            if (isConfirmed) {
+              toast.success("Payment confirmed! Order created.");
+              clearStoredCartCode();
+              setCartCode("");
+              queryClient.removeQueries({ queryKey: ["cartItems", checkoutCartCode] });
+              queryClient.setQueryData(["cartItems", ""], { items: [], cartPaid: false });
+              if (typeof setNumCartItems === "function") {
+                setNumCartItems(0);
+              }
+            } else {
+              // Do NOT clear cart until backend webhook or reconciliation confirms payment.
+              toast("Payment received. Confirming your payment status...", {
+                icon: "⏳",
+              });
+            }
             navigate(`/order-confirmation/${verifyResponse.data.order_id}`);
-            
-            // Clear cart after successful payment
-            queryClient.invalidateQueries(["cartItems"]);
-          } catch (error) {
+          } catch (err) {
             toast.error("Payment verification failed");
-            console.error(error);
+            console.error(err);
+          } finally {
+            verifyInFlightRef.current = false;
+            checkoutInFlightRef.current = false;
+            setIsProcessingPayment(false);
           }
+        },
+        modal: {
+          ondismiss: function () {
+            if (!verifyInFlightRef.current) {
+              checkoutInFlightRef.current = false;
+              setIsProcessingPayment(false);
+            }
+          },
         },
         prefill: {
           name: address.orderedname,
@@ -180,25 +325,51 @@ const CartPage = ({setNumCartItems}) => {
       };
 
       const rzp = new window.Razorpay(options);
-      rzp.open();
-      
-      rzp.on('payment.failed', function(response) {
-        toast.error(`Payment failed: ${response.error.description}`);
-        console.error(response.error);
+      rzp.on('payment.failed', function(failedResponse) {
+        toast.error(`Payment failed: ${failedResponse.error.description}`);
+        console.error(failedResponse.error);
+        checkoutInFlightRef.current = false;
+        setIsProcessingPayment(false);
       });
+      rzp.open();
 
-    } catch (error) {
-      setPaymentError(error.response?.data?.error || "Payment processing failed");
+    } catch (err) {
+      setPaymentError(err.response?.data?.error || "Payment processing failed");
       toast.error("Error processing payment");
-      console.error(error);
-    } finally {
+      console.error(err);
+      checkoutInFlightRef.current = false;
       setIsProcessingPayment(false);
     }
   };
 
-  if (isLoading) return <CartpageSkeleton />;
-  if (error) return <Loader text="Error Loading Cart"/>;
-  if (cartItems.length === 0){
+  if (normalizedCartCode && isLoading) return <CartpageSkeleton />;
+  if (normalizedCartCode && isError) {
+    return (
+      <div className="min-h-screen flex flex-col p-10 mx-auto justify-center items-center text-center space-y-5">
+        <h1 className="text-2xl text-[#183028]"><strong>Unable to Load Cart</strong></h1>
+        <p className="text-sm text-gray-600 max-w-md">
+          {error?.response?.data?.error || error?.message || "Something went wrong while fetching your cart."}
+        </p>
+        <div className="flex flex-wrap justify-center gap-3">
+          <button
+            type="button"
+            onClick={() => void refetch()}
+            className="bg-[#183028] text-white hover:opacity-90 px-6 py-2 font-semibold transition cursor-pointer"
+          >
+            Retry
+          </button>
+          <button
+            type="button"
+            onClick={() => navigate("/")}
+            className="bg-[#DB296133] text-[#DB2961] hover:text-white hover:bg-[#183028]/40 px-6 py-2 font-semibold transition cursor-pointer"
+          >
+            Start Shopping
+          </button>
+        </div>
+      </div>
+    );
+  }
+  if (!normalizedCartCode || cartItems.length === 0){
     return(
       <div className="min-h-screen flex flex-col p-10 mx-auto justify-center items-center text-center space-y-8">
         <h1 className="text-2xl text-[#183028]"><strong>Your Cart is Empty!</strong></h1>

@@ -14,12 +14,10 @@ export default function Navbar({ NumCartItems }) {
   const buttonRef = useRef(null);
   const searchRef = useRef(null);
 
-  const [profileOpen, setProfileOpen] = useState();
+  const [profileOpen, setProfileOpen] = useState(false);
   const profileRef = useRef(null);
   const profileButtonRef = useRef(null);
   const navigate = useNavigate();
-
-  console.log(NumCartItems)
   useEffect(() => {
     const handleClickOutside = (event) => {
       if (

@@ -12,6 +12,11 @@ import toast from "react-hot-toast";
 import Loader from '../ui/Loader';
 import ProductDetailSkeleton from "../ui/ProductDetailSkeleton";
 import { getProductCode } from "../../utils/productCode";
+import {
+  clearStoredCartCode,
+  ensureCartCode,
+  getStoredCartCode,
+} from "../../GenerateCardCode";
 
 // Reusable Accordion
 function Accordion({ title, expanded, onToggle, children }) {
@@ -54,7 +59,7 @@ export default function ProductDetail({ setNumCartItems }) {
   });
   const [inCart, setInCart] = useState(false);
   const [inWishlist, setInWishlist] = useState(false);
-  const cart_code = localStorage.getItem("cart_code");
+  const cart_code = getStoredCartCode();
 
   const { data: product, isLoading, error } = useQuery({
     queryKey: ["product", slug],
@@ -122,6 +127,15 @@ const imageList = product
           selectedSize,
         });
       } catch (err) {
+        if (err?.response?.data?.code === "CART_ALREADY_PAID") {
+          clearStoredCartCode();
+          const freshCartCode = ensureCartCode();
+          return await API.post("cart-items/", {
+            cart_code: freshCartCode,
+            product_id,
+            selectedSize,
+          });
+        }
         console.error("Error adding to cart:", err);
         throw err;
       }
@@ -147,12 +161,8 @@ const imageList = product
       return;
     }
 
-    if (!cart_code) {
-      toast.error("Cart session not found. Please refresh or try again.");
-      return;
-    }
-
-    mutation.mutate({ cart_code, product_id: product.id });
+    const activeCartCode = ensureCartCode();
+    mutation.mutate({ cart_code: activeCartCode, product_id: product.id });
   } catch (err) {
     console.error("Error adding product to cart:", err);
     toast.error("Something went wrong while adding to cart.");
@@ -208,33 +218,81 @@ const imageList = product
 
   // --- Check Cart + Wishlist Status ---
   useEffect(() => {
-    const fetchCartAndWishlistStatus = async () => {
-      if (product?.id && cart_code) {
-        try {
-          const res = await API.get(
-            `product_in_cart?cart_code=${cart_code}&product_id=${product.id}&product_size=${selectedSize}`
-          );
-          setInCart(res.data.product_in_cart);
-        } catch (err) {
-          console.error("Error checking product in cart:", err.message);
-        }
-      }
+    if (!product?.id || !cart_code) {
+      setInCart(false);
+      return undefined;
+    }
 
-      if (product?.id && cart_code) {
-        try {
-          const res = await API.get(`/wishlist/?cart_code=${cart_code}`);
-          const isInWishlist = res.data.some(
-            (item) => item.product.id === product.id
-          );
-          setInWishlist(isInWishlist);
-        } catch (err) {
-          console.error("Error fetching wishlist:", err.message);
+    const controller = new AbortController();
+    let active = true;
+
+    const params = new URLSearchParams({
+      cart_code,
+      product_id: String(product.id),
+    });
+    const normalizedSize = typeof selectedSize === "string" ? selectedSize.trim() : "";
+    if (normalizedSize) {
+      params.set("product_size", normalizedSize);
+    }
+
+    API.get(`product_in_cart/?${params.toString()}`, { signal: controller.signal })
+      .then((res) => {
+        if (!active) return;
+        setInCart(Boolean(res?.data?.product_in_cart));
+      })
+      .catch((err) => {
+        if (
+          !active ||
+          err?.name === "CanceledError" ||
+          err?.code === "ERR_CANCELED"
+        ) {
+          return;
         }
-      }
+        console.error("Error checking product in cart:", err.message);
+      });
+
+    return () => {
+      active = false;
+      controller.abort();
     };
-
-    fetchCartAndWishlistStatus();
   }, [product?.id, cart_code, selectedSize]);
+
+  useEffect(() => {
+    if (!product?.id || !cart_code) {
+      setInWishlist(false);
+      return undefined;
+    }
+
+    const controller = new AbortController();
+    let active = true;
+
+    API.get(`wishlist/?cart_code=${encodeURIComponent(cart_code)}`, {
+      signal: controller.signal,
+    })
+      .then((res) => {
+        if (!active) return;
+        const wishlistItems = Array.isArray(res?.data) ? res.data : [];
+        const isInWishlist = wishlistItems.some(
+          (item) => item.product?.id === product.id
+        );
+        setInWishlist(isInWishlist);
+      })
+      .catch((err) => {
+        if (
+          !active ||
+          err?.name === "CanceledError" ||
+          err?.code === "ERR_CANCELED"
+        ) {
+          return;
+        }
+        console.error("Error fetching wishlist:", err.message);
+      });
+
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [product?.id, cart_code]);
 
   if (isLoading) return <ProductDetailSkeleton />;
   if (error) return <Loader text="Error Load To Products"/>;
@@ -319,17 +377,14 @@ const imageList = product
           <div className="flex gap-2 overflow-x-auto pb-2 lg:hidden">
             {imageList.map((img, idx) => (
               <motion.button
+                type="button"
                 onClick={() => setSelectedImage(img)}
                 whileHover={{ scale: 1.05 }}
                 whileTap={{ scale: 0.95 }}
                 key={img}
-                className="shrink-0"
+                className="shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black focus-visible:ring-offset-2"
                 aria-pressed={selectedImage === img}
                 aria-label={`View ${product.name} image ${idx + 1}`}
-                focus-visible:outline-none
-                focus-visible:ring-2
-                focus-visible:ring-black
-                focus-visible:ring-offset-2
               >
                 <img
                   src={`${API_URL}${img}`}
@@ -384,17 +439,14 @@ const imageList = product
               </button>
               {imageList.map((img, idx) => (
                 <motion.button
+                  type="button"
                   onClick={() => setSelectedImage(img)}
                   whileHover={{ scale: 1.05 }}
                   whileTap={{ scale: 0.95 }}
                   key={img}
-                  className="shrink-0"
+                  className="shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black focus-visible:ring-offset-2"
                   aria-pressed={selectedImage === img}
                   aria-label={`View ${product.name} image ${idx + 1}`}
-                  focus-visible:outline-none
-                  focus-visible:ring-2
-                  focus-visible:ring-black
-                  focus-visible:ring-offset-2
                 >
                   <img
                     src={`${API_URL}${img}`}
