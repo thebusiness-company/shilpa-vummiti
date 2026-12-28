@@ -14,6 +14,7 @@ import { X } from "lucide-react";
 import { Heart } from "lucide-react";
 import { useRef } from "react";
 import CartpageSkeleton from "../ui/CartpageSkeleton";
+import { getProductCode } from "../../utils/productCode";
 
 // Fetch cart items from backend using stored cart code
 const fetchCartItems = async () => {
@@ -382,91 +383,97 @@ const CartPage = ({setNumCartItems}) => {
           <h2 className="text-lg font-semibold border-b pb-4">
             YOUR SELECTIONS
           </h2>
-          {cartItems.map(({ id, product, quantity, product_size }) => (
-            <motion.div
-              key={id}
-              className="flex flex-col md:flex-row border-b pb-6"
-              initial={{ opacity: 0, y: 20 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.4 }}
-            >
-              <img
-                src={`${API_URL}${product.image}`}
-                alt={product.name}
-                className="w-32 h-40 object-cover mb-4 md:mb-0 md:mr-6"
-              />
-              <div className="flex-2 space-y-4">
-                <h3 className="text-xl lg:text-2xl font-medium text-[#183028] font-tenor px-2">
-                  {product.name}
-                </h3>
-                <p className="text-sm lg:text-base">
-                  Product Code: {product.product_code || "-"}
-                </p>
-                <p className="text-xs">AVAILABLE</p>
-                <div className="flex items-center space-x-4 text-xs">
+          {cartItems.map(({ id, product, quantity, product_size }) => {
+            const productCode = getProductCode(product);
+            const hasProductCode = productCode.length > 0;
+            return (
+              <motion.div
+                key={id}
+                className="flex flex-col md:flex-row border-b pb-6"
+                initial={{ opacity: 0, y: 20 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.4 }}
+              >
+                <img
+                  src={`${API_URL}${product.image}`}
+                  alt={product.name}
+                  className="w-32 h-40 object-cover mb-4 md:mb-0 md:mr-6"
+                />
+                <div className="flex-2 space-y-4">
+                  <h3 className="text-xl lg:text-2xl font-medium text-[#183028] font-tenor px-2">
+                    {product.name}
+                  </h3>
+                  {hasProductCode && (
+                    <p className="text-sm lg:text-base">
+                      Product Code: {productCode}
+                    </p>
+                  )}
+                  <p className="text-xs">AVAILABLE</p>
+                  <div className="flex items-center space-x-4 text-xs">
+                    <select
+                      className="border-b text-sm px-2 py-1"
+                      value={product_size}
+                      onChange={(e) =>
+                        updateItemMutation.mutate({
+                          id,
+                          product_size: e.target.value,
+                          quantity,
+                        })
+                      }
+                      disabled={updateItemMutation.isLoading}
+                    >
+                      {product.sizes?.map((size) => (
+                        <option key={size.id} value={size.size}>
+                          {size.size}
+                        </option>
+                      ))}
+                    </select>
+                    <span>|</span>
+                    <button
+                      className="hover:underline cursor-pointer"
+                      onClick={() => removeItemMutation.mutate(id)}
+                    >
+                      REMOVE
+                    </button>
+                    <span>|</span>
+                    <button
+                      className=" hover:underline cursor-pointer"
+                      onClick={() => addToWishlistMutation.mutate(product.id)}
+                      disabled={addToWishlistMutation.isLoading}
+                    >
+                      <span className="flex items-center gap-1 ">
+                        <Heart className="w-4 h-4" /> MOVE TO WISHLIST
+                      </span>
+                    </button>
+                  </div>
+                </div>
+                <div className="flex-1 mt-4 md:mt-0">
                   <select
-                    className="border-b text-sm px-2 py-1"
-                    value={product_size}
+                    className="border text-sm px-2 py-1 max-h-[130px] overflow-y-auto cursor-pointer"
+                    value={quantity}
                     onChange={(e) =>
                       updateItemMutation.mutate({
                         id,
-                        product_size: e.target.value,
-                        quantity,
+                        quantity: parseInt(e.target.value),
+                        product_size, // Include current product_size when updating quantity
                       })
                     }
-                    disabled={updateItemMutation.isLoading}
                   >
-                    {product.sizes?.map((size) => (
-                      <option key={size.id} value={size.size}>
-                        {size.size}
+                    {[...Array(10)].map((_, i) => (
+                      <option key={i + 1} value={i + 1}>
+                        Qty: {i + 1}
                       </option>
                     ))}
                   </select>
-                  <span>|</span>
-                  <button
-                    className="hover:underline cursor-pointer"
-                    onClick={() => removeItemMutation.mutate(id)}
-                  >
-                    REMOVE
-                  </button>
-                  <span>|</span>
-                  <button
-                    className=" hover:underline cursor-pointer"
-                    onClick={() => addToWishlistMutation.mutate(product.id)}
-                    disabled={addToWishlistMutation.isLoading}
-                  >
-                    <span className="flex items-center gap-1 ">
-                      <Heart className="w-4 h-4" /> MOVE TO WISHLIST
-                    </span>
-                  </button>
                 </div>
-              </div>
-              <div className="flex-1 mt-4 md:mt-0">
-                <select
-                  className="border text-sm px-2 py-1 max-h-[130px] overflow-y-auto cursor-pointer"
-                  value={quantity}
-                  onChange={(e) =>
-                    updateItemMutation.mutate({
-                      id,
-                      quantity: parseInt(e.target.value),
-                      product_size, // Include current product_size when updating quantity
-                    })
-                  }
-                >
-                  {[...Array(10)].map((_, i) => (
-                    <option key={i + 1} value={i + 1}>
-                      Qty: {i + 1}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div className="flex-1">
-                <p className="text-lg text-center font-semibold mt-2 text-emerald-950 ">
-                  ₹ {(product.price * quantity).toLocaleString()}
-                </p>
-              </div>
-            </motion.div>
-          ))}
+                <div className="flex-1">
+                  <p className="text-lg text-center font-semibold mt-2 text-emerald-950 ">
+                    ₹ {(product.price * quantity).toLocaleString()}
+                  </p>
+                </div>
+              </motion.div>
+            );
+          })}
         </div>
 
         {/* Right Section */}
@@ -586,81 +593,87 @@ const CartPage = ({setNumCartItems}) => {
         <h2 className="text-lg font-semibold mb-4 pb-6 border-b mt-4 ">
           YOUR SELECTIONS
         </h2>
-        {cartItems.map(({ id, product, quantity, product_size }) => (
-          <div key={id} className="pb-6 space-y-3  ">
-            <img
-              src={`${API_URL}${product.image}`}
-              alt={product.name}
-              className="w-full max-w-48 md:max-w-56 h-auto object-cover mb-4 mt-4 mx-auto"
-            />
-            <h3 className="text-md font-medium text-[#183028]">
-              {product.name}
-            </h3>
-            <p className="text-sm ">
-              Product Code: {product.product_code || "-"}
-            </p>
-            <p className="text-xs">AVAILABLE</p>
-            <p className="text-lg font-semibold text-[#183028] my-6">
-              ₹ {(product.price * quantity).toLocaleString()}
-            </p>
-            <select
-              className="border text-sm px-2 py-1 max-h-[160px] overflow-y-auto"
-              value={quantity}
-              onChange={(e) =>
-                updateItemMutation.mutate({
-                  id,
-                  quantity: parseInt(e.target.value),
-                  product_size, // Include current product_size when updating quantity
-                })
-              }
-            >
-              {[...Array(10)].map((_, i) => (
-                <option key={i + 1} value={i + 1}>
-                  Qty: {i + 1}
-                </option>
-              ))}
-            </select>
-            <div className="flex justify-center items-center space-x-2 text-xs pb-2">
+        {cartItems.map(({ id, product, quantity, product_size }) => {
+          const productCode = getProductCode(product);
+          const hasProductCode = productCode.length > 0;
+          return (
+            <div key={id} className="pb-6 space-y-3  ">
+              <img
+                src={`${API_URL}${product.image}`}
+                alt={product.name}
+                className="w-full max-w-48 md:max-w-56 h-auto object-cover mb-4 mt-4 mx-auto"
+              />
+              <h3 className="text-md font-medium text-[#183028]">
+                {product.name}
+              </h3>
+              {hasProductCode && (
+                <p className="text-sm ">
+                  Product Code: {productCode}
+                </p>
+              )}
+              <p className="text-xs">AVAILABLE</p>
+              <p className="text-lg font-semibold text-[#183028] my-6">
+                ₹ {(product.price * quantity).toLocaleString()}
+              </p>
               <select
-                className="border-b text-sm px-1 py-1"
-                value={product_size}
+                className="border text-sm px-2 py-1 max-h-[160px] overflow-y-auto"
+                value={quantity}
                 onChange={(e) =>
                   updateItemMutation.mutate({
                     id,
-                    product_size: e.target.value,
-                    quantity,
+                    quantity: parseInt(e.target.value),
+                    product_size, // Include current product_size when updating quantity
                   })
                 }
-                disabled={updateItemMutation.isLoading}
               >
-                {product.sizes?.map((size) => (
-                  <option key={size.id} value={size.size}>
-                    {size.size}
+                {[...Array(10)].map((_, i) => (
+                  <option key={i + 1} value={i + 1}>
+                    Qty: {i + 1}
                   </option>
                 ))}
               </select>
-              <div>|</div>
-              <button
-                className="underline"
-                onClick={() => removeItemMutation.mutate(id)}
-              >
-                REMOVE
-              </button>
-              <div>|</div>
-              <button
-                className="underline"
-                onClick={() => addToWishlistMutation.mutate(product.id)}
-                disabled={addToWishlistMutation.isLoading}
-              >
-                <span className="flex items-center gap-[3px] uppercase">
-                  <Heart className="w-4 h-4" />
-                  Move To Wishlist
-                </span>
-              </button>
+              <div className="flex justify-center items-center space-x-2 text-xs pb-2">
+                <select
+                  className="border-b text-sm px-1 py-1"
+                  value={product_size}
+                  onChange={(e) =>
+                    updateItemMutation.mutate({
+                      id,
+                      product_size: e.target.value,
+                      quantity,
+                    })
+                  }
+                  disabled={updateItemMutation.isLoading}
+                >
+                  {product.sizes?.map((size) => (
+                    <option key={size.id} value={size.size}>
+                      {size.size}
+                    </option>
+                  ))}
+                </select>
+                <div>|</div>
+                <button
+                  className="underline"
+                  onClick={() => removeItemMutation.mutate(id)}
+                >
+                  REMOVE
+                </button>
+                <div>|</div>
+                <button
+                  className="underline"
+                  onClick={() => addToWishlistMutation.mutate(product.id)}
+                  disabled={addToWishlistMutation.isLoading}
+                >
+                  <span className="flex items-center gap-[3px] uppercase">
+                    <Heart className="w-4 h-4" />
+                    Move To Wishlist
+                  </span>
+                </button>
+              </div>
+              <hr className="w-2/3 mx-auto border-t" />
             </div>
-            <hr className="w-2/3 mx-auto border-t" />
-          </div>
-        ))}
+          );
+        })}
 
         <div className="border-t pt-6 space-y-4">
           <p className="text-sm font-semibold  text-left text-[#DB2961]">

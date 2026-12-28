@@ -11,6 +11,7 @@ import { addToWishlist, deleteWishlistItem } from "../../hooks/wishlistApi";
 import toast from "react-hot-toast";
 import Loader from '../ui/Loader';
 import ProductDetailSkeleton from "../ui/ProductDetailSkeleton";
+import { getProductCode } from "../../utils/productCode";
 
 // Reusable Accordion
 function Accordion({ title, expanded, onToggle, children }) {
@@ -241,6 +242,9 @@ const imageList = product
   // const imageList = product.images?.map((img) => img.images) || [];
   console.log("Product Data:", product);
 
+  const productCode = getProductCode(product);
+  const hasProductCode = productCode.length > 0;
+
   return (
     <motion.div
       initial={{ opacity: 0, y: 20 }}
@@ -358,9 +362,11 @@ const imageList = product
 
           <div className="flex items-center justify-between mt-2">
             <p className="text-xs">(MRP incl. of all taxes)</p>
-            <p className="text-sm font-palanquin">
-              Product Code: {product.product_code}
-            </p>
+            {hasProductCode && (
+              <p className="text-sm font-palanquin">
+                Product Code: {productCode}
+              </p>
+            )}
           </div>
 
           {/* Desktop Thumbnails */}
