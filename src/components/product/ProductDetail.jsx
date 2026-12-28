@@ -1,7 +1,7 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { Link, useParams } from "react-router-dom";
 import { motion, AnimatePresence } from "framer-motion";
-import { Heart } from "lucide-react";
+import { Heart, ChevronLeft, ChevronRight } from "lucide-react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { HiMiniPlus } from "react-icons/hi2";
 import { FiMinus } from "react-icons/fi";
@@ -70,10 +70,14 @@ export default function ProductDetail({ setNumCartItems }) {
 
   const availableSizes = product?.sizes || [];
 
+const imageList = product
+  ? [product.image, ...(product.images?.map((img) => img.images) || []),].filter(Boolean)
+  : [];
+
   useEffect(() => {
     if (product) {
       try {
-        const imageList = product.images?.map((img) => img.images) || [];
+        // const imageList = product.images?.map((img) => img.images) || [];
         setSelectedImage(product.image || imageList[0]);
       } catch (err) {
         console.error("Error setting product image:", err);
@@ -83,6 +87,28 @@ export default function ProductDetail({ setNumCartItems }) {
 
   const toggle = (section) => {
     setExpanded((prev) => ({ ...prev, [section]: !prev[section] }));
+  };
+
+  const handleImageNavigation = (direction) => {
+    const currentIndex = imageList.indexOf(selectedImage);
+
+    if (currentIndex === -1 || imageList.length <= 1) return;
+
+    const nextIndex =
+      (currentIndex + direction + imageList.length) % imageList.length;
+
+    setSelectedImage(imageList[nextIndex]);
+  };
+
+  const handleThumbnailNavigation = (direction) => {
+    const currentIndex = imageList.indexOf(selectedImage);
+
+    if (currentIndex === -1 || imageList.length <= 1) return;
+
+    const nextIndex =
+      (currentIndex + direction + imageList.length) % imageList.length;
+
+    setSelectedImage(imageList[nextIndex]);
   };
 
   // --- Add to Cart Mutation ---
@@ -212,7 +238,8 @@ export default function ProductDetail({ setNumCartItems }) {
   if (isLoading) return <ProductDetailSkeleton />;
   if (error) return <Loader text="Error Load To Products"/>;
 
-  const imageList = product.images?.map((img) => img.images) || [];
+  // const imageList = product.images?.map((img) => img.images) || [];
+  console.log("Product Data:", product);
 
   return (
     <motion.div
@@ -224,8 +251,8 @@ export default function ProductDetail({ setNumCartItems }) {
       <div className="flex flex-col md:flex-row gap-6 lg:gap-32 2xl:gap-40 overflow-x-hidden md:h-full">
         {/* Left - Image */}
         <div className="w-full md:w-1/2 ">
-          <div className="w-full md:w-[80%] lg:w-[90%] xl:w-[80%] md:mx-auto">
-            <motion.img
+          <div className="relative w-full md:w-[80%] lg:w-[90%] xl:w-[80%] md:mx-auto">
+            {/* <motion.img
               key={selectedImage}
               src={`${API_URL}${selectedImage}`}
               alt={product.name}
@@ -233,7 +260,47 @@ export default function ProductDetail({ setNumCartItems }) {
               animate={{ opacity: 1, scale: 1 }}
               transition={{ type: "spring", stiffness: 100, damping: 20 }}
               className="w-full max-h-[75vh] md:max-h-[90vh] object-contain"
+            /> */}
+            <motion.img
+              key={selectedImage}
+              src={`${API_URL}${selectedImage}`}
+              alt={product.name}
+              initial={{ opacity: 0.96 }}
+              animate={{ opacity: 1 }}
+              transition={{
+                duration: 0.5,
+                ease: [0.22, 1, 0.36, 1],
+              }}
+              className="w-full max-h-[75vh] md:max-h-[90vh] object-contain"
             />
+
+            {imageList.length > 1 && (
+              <>
+                {/* Previous Image */}
+                <button
+                  type="button"
+                  aria-label="View previous product image"
+                  onClick={() => handleImageNavigation(-1)}
+                  className="group absolute inset-y-0 left-0 flex w-1/4 items-center justify-start pl-2 md:pl-3 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-4px] focus-visible:outline-neutral-500"
+                >
+                  <span className="flex h-8 w-8 items-center justify-center rounded-full bg-white/70 text-neutral-800 opacity-100 transition-opacity md:opacity-0 md:group-hover:opacity-100">
+                    <ChevronLeft size={20} strokeWidth={1.5} />
+                  </span>
+                </button>
+
+                {/* Next Image */}
+                <button
+                  type="button"
+                  aria-label="View next product image"
+                  onClick={() => handleImageNavigation(1)}
+                  className="group absolute inset-y-0 right-0 flex w-1/4 items-center justify-end pr-2 md:pr-3 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-4px] focus-visible:outline-neutral-500"
+                >
+                  <span className="flex h-8 w-8 items-center justify-center rounded-full bg-white/70 text-neutral-800 opacity-100 transition-opacity md:opacity-0 md:group-hover:opacity-100">
+                    <ChevronRight size={20} strokeWidth={1.5} />
+                  </span>
+                </button>
+              </>
+            )}
           </div>
         </div>
 
@@ -246,18 +313,28 @@ export default function ProductDetail({ setNumCartItems }) {
         >
           {/* Mobile Thumbnails */}
           <div className="flex gap-2 overflow-x-auto pb-2 lg:hidden">
-            {[product.image, ...imageList].map((img, idx) => (
-              <motion.img
-                key={idx}
-                src={`${API_URL}${img}`}
+            {imageList.map((img, idx) => (
+              <motion.button
                 onClick={() => setSelectedImage(img)}
                 whileHover={{ scale: 1.05 }}
                 whileTap={{ scale: 0.95 }}
-                className={`w-16 h-20 border ${
-                  selectedImage === img ? "border-black" : "border-gray-300"
-                } cursor-pointer`}
-                alt={`${product.name}-thumbnail-${idx}`}
-              />
+                key={img}
+                className="shrink-0"
+                aria-pressed={selectedImage === img}
+                aria-label={`View ${product.name} image ${idx + 1}`}
+                focus-visible:outline-none
+                focus-visible:ring-2
+                focus-visible:ring-black
+                focus-visible:ring-offset-2
+              >
+                <img
+                  src={`${API_URL}${img}`}
+                  className={`w-16 h-20 border ${
+                    selectedImage === img ? "border-black" : "border-gray-300"
+                  } cursor-pointer`}
+                  alt={`${product.name}-thumbnail-${idx}`}
+                />
+              </motion.button>
             ))}
           </div>
 
@@ -288,19 +365,51 @@ export default function ProductDetail({ setNumCartItems }) {
 
           {/* Desktop Thumbnails */}
           <div className="hidden lg:flex gap-2 lg:gap-4 overflow-x-auto pb-2">
-            {[product.image, ...imageList].map((img, idx) => (
-              <motion.img
-                key={idx}
-                src={`${API_URL}${img}`}
-                onClick={() => setSelectedImage(img)}
-                whileHover={{ scale: 1.05 }}
-                whileTap={{ scale: 0.95 }}
-                className={`w-24 h-32 border ${
-                  selectedImage === img ? "border-black" : "border-gray-300"
-                } cursor-pointer`}
-                alt={`${product.name}-thumbnail-${idx}`}
-              />
-            ))}
+            <div className="flex items-center gap-2">
+              {/* Previous Thumbnail */}
+              <button
+                type="button"
+                onClick={() => handleThumbnailNavigation(-1)}
+                className="flex shrink-0 items-center justify-center 
+               w-7 h-7 text-gray-500 hover:text-black transition-colors"
+                aria-label="Previous image"
+              >
+                <ChevronLeft size={20} strokeWidth={1.5} />
+              </button>
+              {imageList.map((img, idx) => (
+                <motion.button
+                  onClick={() => setSelectedImage(img)}
+                  whileHover={{ scale: 1.05 }}
+                  whileTap={{ scale: 0.95 }}
+                  key={img}
+                  className="shrink-0"
+                  aria-pressed={selectedImage === img}
+                  aria-label={`View ${product.name} image ${idx + 1}`}
+                  focus-visible:outline-none
+                  focus-visible:ring-2
+                  focus-visible:ring-black
+                  focus-visible:ring-offset-2
+                >
+                  <img
+                    src={`${API_URL}${img}`}
+                    className={`w-24 h-32 border ${
+                      selectedImage === img ? "border-black" : "border-gray-300"
+                    } cursor-pointer`}
+                    alt={`${product.name}-thumbnail-${idx}`}
+                  />
+                </motion.button>
+              ))}
+              {/* Next Thumbnail */}
+              <button
+                type="button"
+                onClick={() => handleThumbnailNavigation(1)}
+                className="flex shrink-0 items-center justify-center 
+               w-7 h-7 text-gray-500 hover:text-black transition-colors"
+                aria-label="Next image"
+              >
+                <ChevronRight size={20} strokeWidth={1.5} />
+              </button>
+            </div>
           </div>
 
           {/* Size Selector */}
