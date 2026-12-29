@@ -194,7 +194,7 @@ const CartPage = ({setNumCartItems}) => {
     (sum, item) => sum + parseFloat(item.product.price) * item.quantity,
     0
   );
-  const shippingCharge = 0;
+  const shippingCharge = 300;
   const tax = subtotal * 0.05;
 
   const isShippingFree = subtotal > 10000;
